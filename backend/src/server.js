@@ -30,3 +30,8 @@ app.use(express.json());
 app.use(cookieParser());
 
 // KEEP YOUR EXISTING ROUTE IMPORTS AND app.use() ROUTES HERE.
+const PORT = process.env.PORT || 5000;
+
+app.listen(PORT, () => {
+  console.log(`Sweety API running on port ${PORT}`);
+});

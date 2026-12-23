@@ -74,7 +74,7 @@ export function AuthProvider({ children }) {
   }, []);
 
   const login = async (email, password) => {
-    await apiRequest("api/auth/login", {
+    await apiRequest("/auth/login", {
       method: "POST",
       body: JSON.stringify({ email, password }),
     });

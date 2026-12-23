@@ -18,42 +18,42 @@ const analyticsRoutes = require("./routes/analytics.routes");
 
 const app = express();
 
-// Security-related HTTP headers
-app.use(helmet());
+// Allowed frontend origins
+const allowedOrigins = [
+    "http://localhost:5173",
+    "https://sweety-tawny.vercel.app",
+];
 
-// Allow frontend requests during development
+// CORS
 app.use(cors({
-    origin: "http://localhost:5173",
-    credentials: true
+    origin: function (origin, callback) {
+        if (!origin || allowedOrigins.includes(origin)) {
+            return callback(null, true);
+        }
+
+        return callback(new Error("Not allowed by CORS: " + origin));
+    },
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
 }));
 
-// Parse incoming requests
+// Security and request parsing
+app.use(helmet());
 app.use(express.json());
 app.use(cookieParser());
 
 // API routes
 app.use("/api/auth", authRoutes);
 app.use("/api/readings", readingRoutes);
-
-//bp routes
 app.use("/api/blood-pressure", bloodPressureRoutes);
-
-//context routes
 app.use("/api/context", contextRoutes);
-
-//meal logging routes
 app.use("/api/meals", mealRoutes);
-
-//activity logging routes
 app.use("/api/activities", activityRoutes);
-
-//report retrievel route
 app.use("/api/reports", reportRoutes);
-
-//analytics routes
 app.use("/api/analytics", analyticsRoutes);
 
-// Basic health-check endpoint
+// Database health check
 app.get("/api/health", async (req, res) => {
     try {
         await pool.query("SELECT 1");
@@ -62,7 +62,6 @@ app.get("/api/health", async (req, res) => {
             success: true,
             message: "Sweety API and database are running"
         });
-
     } catch (error) {
         console.error("Health check failed:", error.message);
 

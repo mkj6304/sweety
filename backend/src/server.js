@@ -1,16 +1,32 @@
+const express = require("express");
+const cors = require("cors");
+const helmet = require("helmet");
+const cookieParser = require("cookie-parser");
 
-require("dotenv").config();
+const app = express();
 
-const app = require("./app");
+const allowedOrigins = [
+  "http://localhost:5173",
+  "https://sweety-tawny.vercel.app",
+];
 
-const PORT = process.env.PORT || 5000;
+app.use(
+  cors({
+    origin: function (origin, callback) {
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
 
-const server = app.listen(PORT, () => {
-    console.log(`Sweety API running on port ${PORT}`);
-});
+      return callback(new Error("Not allowed by CORS: " + origin));
+    },
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+  })
+);
 
-// Handle unexpected server errors.
-server.on("error", (error) => {
-    console.error("Server startup error:", error.message);
-    process.exit(1);
-});
+app.use(helmet());
+app.use(express.json());
+app.use(cookieParser());
+
+// KEEP YOUR EXISTING ROUTE IMPORTS AND app.use() ROUTES HERE.

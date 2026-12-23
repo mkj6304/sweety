@@ -1,13 +1,15 @@
-
-$ErrorActionPreference = "Continue"
+$ErrorActionPreference = "Stop"
 
 $base = "http://localhost:5000/api"
 $email = "sweety.demo1@example.com"
 $password = "SweetyDemo@2026"
-$testDate = "2026-01-01"
+
+# Dedicated historical date, outside the seed script's rolling 120-day range.
+$testDate = "2000-01-01"
 
 $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
 $results = @()
+$createdIds = @()
 
 function Add-Result {
     param(
@@ -23,9 +25,8 @@ function Add-Result {
     }
 }
 
-function Call-Api {
+function Invoke-Api {
     param(
-        [string]$Name,
         [string]$Method,
         [string]$Path,
         $Body = $null
@@ -33,9 +34,9 @@ function Call-Api {
 
     try {
         $params = @{
-            Uri = "$base$Path"
+            Uri = "$script:base$Path"
             Method = $Method
-            WebSession = $session
+            WebSession = $script:session
             ErrorAction = "Stop"
         }
 
@@ -46,195 +47,317 @@ function Call-Api {
 
         $response = Invoke-RestMethod @params
 
-        Add-Result $Name "PASS" "HTTP success; $($response.message)"
-
-        return $response
+        return @{
+            Success = $true
+            StatusCode = 200
+            Body = $response
+            Error = $null
+        }
     }
     catch {
-        $statusCode = "ERROR"
+        $statusCode = 0
 
-        if ($_.Exception.Response) {
+        if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
             $statusCode = [int]$_.Exception.Response.StatusCode
         }
 
-        Add-Result $Name "FAIL" "HTTP $statusCode - $($_.Exception.Message)"
+        return @{
+            Success = $false
+            StatusCode = $statusCode
+            Body = $null
+            Error = $_.Exception.Message
+        }
+    }
+}
 
+function Find-ReadingObject {
+    param($Object)
+
+    if ($null -eq $Object) {
         return $null
     }
+
+    if ($Object -is [System.Collections.IDictionary]) {
+        if ($Object.Contains("id") -and $Object.Contains("time_slot")) {
+            return $Object
+        }
+
+        foreach ($value in $Object.Values) {
+            $found = Find-ReadingObject $value
+            if ($null -ne $found) {
+                return $found
+            }
+        }
+    }
+    elseif ($Object -is [array]) {
+        foreach ($item in $Object) {
+            $found = Find-ReadingObject $item
+            if ($null -ne $found) {
+                return $found
+            }
+        }
+    }
+    else {
+        $properties = @($Object.PSObject.Properties.Name)
+
+        if ($properties -contains "id" -and $properties -contains "time_slot") {
+            return $Object
+        }
+
+        foreach ($property in $Object.PSObject.Properties) {
+            $found = Find-ReadingObject $property.Value
+            if ($null -ne $found) {
+                return $found
+            }
+        }
+    }
+
+    return $null
+}
+
+function Assert-Success {
+    param(
+        [string]$Name,
+        $Response
+    )
+
+    if ($Response.Success) {
+        Add-Result $Name "PASS" "HTTP $($Response.StatusCode)"
+        return $true
+    }
+
+    Add-Result $Name "FAIL" "HTTP $($Response.StatusCode): $($Response.Error)"
+    return $false
+}
+
+function Assert-Rejected {
+    param(
+        [string]$Name,
+        $Response
+    )
+
+    if (-not $Response.Success -and $Response.StatusCode -ge 400 -and $Response.StatusCode -lt 500) {
+        Add-Result $Name "PASS" "Request correctly rejected with HTTP $($Response.StatusCode)"
+        return $true
+    }
+
+    if ($Response.Success) {
+        Add-Result $Name "FAIL" "Invalid request was accepted."
+    }
+    else {
+        Add-Result $Name "FAIL" "Unexpected response: HTTP $($Response.StatusCode): $($Response.Error)"
+    }
+
+    return $false
 }
 
 Write-Host "`n========== SWEETY CORE API TESTS ==========" -ForegroundColor Cyan
+Write-Host "API: $base"
+Write-Host "Test date: $testDate"
 
-# 1. Authentication
+try {
+    # 1. Login
+    Write-Host "`n--- AUTHENTICATION ---" -ForegroundColor Yellow
 
-Write-Host "`n--- AUTHENTICATION ---" -ForegroundColor Yellow
-
-$login = Call-Api "Login" "POST" "/auth/login" @{
-    email = $email
-    password = $password
-}
-
-if (-not $login) {
-    Write-Host "Login failed. Stopping tests." -ForegroundColor Red
-    $results | Format-Table -AutoSize
-    return
-}
-
-Call-Api "Get current user" "GET" "/auth/me" | Out-Null
-
-# 2. Create glucose readings
-
-Write-Host "`n--- GLUCOSE CRUD ---" -ForegroundColor Yellow
-
-$slots = @(
-    @{ time_slot = "MORNING"; reading_time = "07:00"; glucose_value = 110 },
-    @{ time_slot = "AFTER_BREAKFAST"; reading_time = "09:00"; glucose_value = 145 },
-    @{ time_slot = "AFTER_LUNCH"; reading_time = "14:00"; glucose_value = 160 },
-    @{ time_slot = "AFTER_DINNER"; reading_time = "21:00"; glucose_value = 125 }
-)
-
-$created = @()
-
-foreach ($item in $slots) {
-    $body = @{
-        reading_date = $testDate
-        reading_time = $item.reading_time
-        time_slot = $item.time_slot
-        glucose_value = $item.glucose_value
+    $login = Invoke-Api "POST" "/auth/login" @{
+        email = $email
+        password = $password
     }
 
-    $response = Call-Api "Create $($item.time_slot)" "POST" "/readings" $body
-
-    if ($response) {
-        $created += $response
+    if (-not (Assert-Success "Login" $login)) {
+        throw "Login failed. Check that the backend is running and the demo account exists."
     }
-}
 
-# 3. List readings
+    $me = Invoke-Api "GET" "/auth/me"
 
-Call-Api "List readings" "GET" "/readings" | Out-Null
-
-Call-Api "Filter readings by date" "GET" "/readings?date=$testDate" | Out-Null
-
-# 4. Duplicate validation
-
-Call-Api "Reject duplicate slot" "POST" "/readings" @{
-    reading_date = $testDate
-    reading_time = "07:30"
-    time_slot = "MORNING"
-    glucose_value = 130
-} | Out-Null
-
-# 5. Reading validation
-
-Write-Host "`n--- VALIDATION ---" -ForegroundColor Yellow
-
-$invalidCases = @(
-    @{ name = "Reject zero"; body = @{ reading_date=$testDate; reading_time="08:00"; time_slot="MORNING"; glucose_value=0 } },
-    @{ name = "Reject negative"; body = @{ reading_date=$testDate; reading_time="08:00"; time_slot="MORNING"; glucose_value=-10 } },
-    @{ name = "Reject text"; body = @{ reading_date=$testDate; reading_time="08:00"; time_slot="MORNING"; glucose_value="abc" } },
-    @{ name = "Reject missing date"; body = @{ reading_time="08:00"; time_slot="MORNING"; glucose_value=120 } },
-    @{ name = "Reject missing slot"; body = @{ reading_date=$testDate; reading_time="08:00"; glucose_value=120 } },
-    @{ name = "Reject missing glucose"; body = @{ reading_date=$testDate; reading_time="08:00"; time_slot="MORNING" } }
-)
-
-foreach ($case in $invalidCases) {
-    $response = Call-Api $case.name "POST" "/readings" $case.body
-
-    if ($response) {
-        # An invalid request unexpectedly succeeded.
-        $results[-1].Status = "FAIL"
-        $results[-1].Details = "Invalid data was accepted."
+    if (-not (Assert-Success "Get current user" $me)) {
+        throw "Could not retrieve the authenticated user."
     }
-}
 
-# 6. Read reports
+    # 2. Create four readings
+    Write-Host "`n--- GLUCOSE CRUD ---" -ForegroundColor Yellow
 
-Write-Host "`n--- REPORTS ---" -ForegroundColor Yellow
+    $slots = @(
+        @{ time_slot = "MORNING"; reading_time = "07:00"; glucose_value = 110 },
+        @{ time_slot = "AFTER_BREAKFAST"; reading_time = "09:00"; glucose_value = 145 },
+        @{ time_slot = "AFTER_LUNCH"; reading_time = "14:00"; glucose_value = 160 },
+        @{ time_slot = "AFTER_DINNER"; reading_time = "21:00"; glucose_value = 125 }
+    )
 
-Call-Api "Daily report" "GET" "/reports?type=daily&date=$testDate" | Out-Null
+    $createdReadings = @()
 
-Call-Api "Month-to-date report" "GET" "/reports?type=month-to-date&date=$testDate" | Out-Null
+    foreach ($item in $slots) {
+        $body = @{
+            reading_date = $testDate
+            reading_time = $item.reading_time
+            time_slot = $item.time_slot
+            glucose_value = $item.glucose_value
+        }
 
-Call-Api "Previous-month report" "GET" "/reports?type=previous-month&date=$testDate" | Out-Null
+        $response = Invoke-Api "POST" "/readings" $body
 
-# 7. Update and delete tests
-# We obtain the list to identify the created test records.
+        if (Assert-Success "Create $($item.time_slot)" $response) {
+            $reading = Find-ReadingObject $response.Body
 
-Write-Host "`n--- UPDATE AND DELETE ---" -ForegroundColor Yellow
-
-$list = Call-Api "Retrieve test readings" "GET" "/readings?date=$testDate"
-
-function Find-Readings($obj) {
-    if ($null -eq $obj) { return @() }
-
-    if ($obj -is [System.Collections.IDictionary]) {
-        foreach ($key in @("readings", "data")) {
-            if ($obj.Contains($key)) {
-                $found = Find-Readings $obj[$key]
-                if ($found.Count -gt 0) { return $found }
+            if ($null -ne $reading) {
+                $createdIds += [string]$reading.id
+                $createdReadings += $reading
+            }
+            else {
+                Add-Result "Capture ID for $($item.time_slot)" "FAIL" "Could not find the created reading ID in the response."
             }
         }
-
-        if ($obj.Contains("id") -and $obj.Contains("time_slot")) {
-            return @($obj)
-        }
-
-        foreach ($value in $obj.Values) {
-            $found = Find-Readings $value
-            if ($found.Count -gt 0) { return $found }
-        }
     }
 
-    if ($obj -is [array]) {
-        $found = @()
-        foreach ($item in $obj) {
-            $found += Find-Readings $item
-        }
-        return $found
+    if ($createdIds.Count -lt 2) {
+        throw "Not enough test readings were created. Check the API response and whether the test date already contains conflicting readings."
     }
 
-    return @()
-}
+    # 3. List and filter
+    Write-Host "`n--- READING RETRIEVAL ---" -ForegroundColor Yellow
 
-$readings = @(Find-Readings $list)
+    $list = Invoke-Api "GET" "/readings"
+    Assert-Success "List readings" $list | Out-Null
 
-$testLunch = $readings | Where-Object {
-    $_.reading_date -eq $testDate -and $_.time_slot -eq "AFTER_LUNCH"
-} | Select-Object -First 1
+    $filtered = Invoke-Api "GET" "/readings?date=$testDate"
+    Assert-Success "Filter readings by date" $filtered | Out-Null
 
-$testDinner = $readings | Where-Object {
-    $_.reading_date -eq $testDate -and $_.time_slot -eq "AFTER_DINNER"
-} | Select-Object -First 1
+    # 4. Duplicate slot must be rejected
+    Write-Host "`n--- VALIDATION ---" -ForegroundColor Yellow
 
-if ($testLunch) {
-    Call-Api "Update lunch reading" "PUT" "/readings/$($testLunch.id)" @{
+    $duplicate = Invoke-Api "POST" "/readings" @{
         reading_date = $testDate
-        reading_time = "14:00"
-        time_slot = "AFTER_LUNCH"
-        glucose_value = 155
-    } | Out-Null
+        reading_time = "07:30"
+        time_slot = "MORNING"
+        glucose_value = 130
+    }
+
+    Assert-Rejected "Reject duplicate time slot" $duplicate | Out-Null
+
+    $invalidCases = @(
+        @{
+            Name = "Reject zero glucose"
+            Body = @{
+                reading_date = $testDate
+                reading_time = "08:00"
+                time_slot = "MORNING"
+                glucose_value = 0
+            }
+        },
+        @{
+            Name = "Reject negative glucose"
+            Body = @{
+                reading_date = $testDate
+                reading_time = "08:00"
+                time_slot = "MORNING"
+                glucose_value = -10
+            }
+        },
+        @{
+            Name = "Reject non-numeric glucose"
+            Body = @{
+                reading_date = $testDate
+                reading_time = "08:00"
+                time_slot = "MORNING"
+                glucose_value = "abc"
+            }
+        },
+        @{
+            Name = "Reject missing date"
+            Body = @{
+                reading_time = "08:00"
+                time_slot = "MORNING"
+                glucose_value = 120
+            }
+        },
+        @{
+            Name = "Reject missing time slot"
+            Body = @{
+                reading_date = $testDate
+                reading_time = "08:00"
+                glucose_value = 120
+            }
+        },
+        @{
+            Name = "Reject missing glucose value"
+            Body = @{
+                reading_date = $testDate
+                reading_time = "08:00"
+                time_slot = "MORNING"
+            }
+        }
+    )
+
+    foreach ($case in $invalidCases) {
+        $response = Invoke-Api "POST" "/readings" $case.Body
+        Assert-Rejected $case.Name $response | Out-Null
+    }
+
+    # 5. Reports
+    Write-Host "`n--- REPORTS ---" -ForegroundColor Yellow
+
+    $daily = Invoke-Api "GET" "/reports?type=daily&date=$testDate"
+    Assert-Success "Daily report" $daily | Out-Null
+
+    $monthToDate = Invoke-Api "GET" "/reports?type=month-to-date&date=$testDate"
+    Assert-Success "Month-to-date report" $monthToDate | Out-Null
+
+    $previousMonth = Invoke-Api "GET" "/reports?type=previous-month&date=$testDate"
+    Assert-Success "Previous-month report" $previousMonth | Out-Null
+
+    # 6. Update one reading created by this test
+    Write-Host "`n--- UPDATE AND DELETE ---" -ForegroundColor Yellow
+
+    $updateId = $createdIds[0]
+
+    $updateResponse = Invoke-Api "PUT" "/readings/$updateId" @{
+        reading_date = $testDate
+        reading_time = "07:15"
+        time_slot = "MORNING"
+        glucose_value = 118
+    }
+
+    Assert-Success "Update test-created reading" $updateResponse | Out-Null
+
+    # 7. Delete another reading created by this test
+    $deleteId = $createdIds[1]
+
+    $deleteResponse = Invoke-Api "DELETE" "/readings/$deleteId"
+
+    if (Assert-Success "Delete test-created reading" $deleteResponse) {
+        $createdIds = @($createdIds | Where-Object { $_ -ne $deleteId })
+    }
+
+    # 8. Final report
+    $finalReport = Invoke-Api "GET" "/reports?type=daily&date=$testDate"
+    Assert-Success "Final daily report" $finalReport | Out-Null
 }
-else {
-    Add-Result "Update lunch reading" "SKIP" "Could not identify reading ID in list response."
+catch {
+    Add-Result "Test execution" "FAIL" $_.Exception.Message
 }
+finally {
+    # Remove only readings whose IDs were returned by this script's create requests.
+    foreach ($id in $createdIds) {
+        $cleanup = Invoke-Api "DELETE" "/readings/$id"
 
-if ($testDinner) {
-    Call-Api "Delete dinner reading" "DELETE" "/readings/$($testDinner.id)" | Out-Null
+        if ($cleanup.Success) {
+            Add-Result "Cleanup reading $id" "PASS" "Test-created reading removed."
+        }
+        else {
+            Add-Result "Cleanup reading $id" "WARN" "Could not remove test-created reading: $($cleanup.Error)"
+        }
+    }
+
+    # Logout if a session was established.
+    $logout = Invoke-Api "POST" "/auth/logout"
+
+    if ($logout.Success) {
+        Add-Result "Logout" "PASS" "Session logout succeeded."
+    }
+    else {
+        Add-Result "Logout" "WARN" "Logout could not be confirmed."
+    }
 }
-else {
-    Add-Result "Delete dinner reading" "SKIP" "Could not identify reading ID in list response."
-}
-
-# 8. Verify final daily report
-
-Call-Api "Final daily report" "GET" "/reports?type=daily&date=$testDate" | Out-Null
-
-# 9. Logout
-
-Write-Host "`n--- LOGOUT ---" -ForegroundColor Yellow
-
-Call-Api "Logout" "POST" "/auth/logout" | Out-Null
 
 Write-Host "`n========== TEST SUMMARY ==========" -ForegroundColor Cyan
 
@@ -242,11 +365,16 @@ $results | Format-Table -Wrap -AutoSize
 
 $passed = @($results | Where-Object Status -eq "PASS").Count
 $failed = @($results | Where-Object Status -eq "FAIL").Count
-$skipped = @($results | Where-Object Status -eq "SKIP").Count
+$warnings = @($results | Where-Object Status -eq "WARN").Count
 
-Write-Host "`nPassed: $passed"
-Write-Host "Failed: $failed"
-Write-Host "Skipped: $skipped"
+Write-Host "`nPassed: $passed" -ForegroundColor Green
+Write-Host "Failed: $failed" -ForegroundColor Red
+Write-Host "Warnings: $warnings" -ForegroundColor Yellow
 
 Write-Host "`n========== END ==========" -ForegroundColor Cyan
 
+if ($failed -gt 0) {
+    exit 1
+}
+
+exit 0

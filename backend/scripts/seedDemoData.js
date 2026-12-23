@@ -1,3 +1,4 @@
+require("dotenv").config();
 
 const bcrypt = require("bcrypt");
 const pool = require("../src/config/db");
@@ -9,7 +10,7 @@ const demoUsers = [
   { name: "Demo User One", email: "sweety.demo1@example.com" },
   { name: "Demo User Two", email: "sweety.demo2@example.com" },
   { name: "Demo User Three", email: "sweety.demo3@example.com" },
-  { name: "Demo User Four", email: "sweety.demo4@example.com" }
+  { name: "Demo User Four", email: "sweety.demo4@example.com" },
 ];
 
 function dateString(daysAgo) {
@@ -28,35 +29,33 @@ function indiaTimestamp(date, time) {
   return new Date(`${date}T${time}:00${INDIA_OFFSET}`);
 }
 
-function bulkInsert(client, table, columns, rows, conflict = false) {
-  if (!rows.length) return Promise.resolve();
+async function bulkInsert(client, table, columns, rows, ignoreConflicts = false) {
+  if (!rows.length) return;
 
   const batchSize = 400;
 
-  return (async () => {
-    for (let start = 0; start < rows.length; start += batchSize) {
-      const batch = rows.slice(start, start + batchSize);
-      const values = [];
-      const placeholders = [];
+  for (let start = 0; start < rows.length; start += batchSize) {
+    const batch = rows.slice(start, start + batchSize);
+    const values = [];
+    const placeholders = [];
 
-      batch.forEach((row, rowIndex) => {
-        const rowPlaceholders = row.map((value, colIndex) => {
-          values.push(value);
-          return `$${values.length}`;
-        });
-
-        placeholders.push(`(${rowPlaceholders.join(", ")})`);
+    batch.forEach((row) => {
+      const rowPlaceholders = row.map((value) => {
+        values.push(value);
+        return `$${values.length}`;
       });
 
-      const sql = `
-        INSERT INTO ${table} (${columns.join(", ")})
-        VALUES ${placeholders.join(", ")}
-        ${conflict ? "ON CONFLICT DO NOTHING" : ""}
-      `;
+      placeholders.push(`(${rowPlaceholders.join(", ")})`);
+    });
 
-      await client.query(sql, values);
-    }
-  })();
+    const sql = `
+      INSERT INTO ${table} (${columns.join(", ")})
+      VALUES ${placeholders.join(", ")}
+      ${ignoreConflicts ? "ON CONFLICT DO NOTHING" : ""}
+    `;
+
+    await client.query(sql, values);
+  }
 }
 
 async function existingTimestampKeys(
@@ -68,7 +67,8 @@ async function existingTimestampKeys(
   endDate
 ) {
   const result = await client.query(
-    `SELECT ${column} FROM ${table}
+    `SELECT ${column}
+     FROM ${table}
      WHERE user_id = $1
        AND ${column} >= $2
        AND ${column} < $3`,
@@ -76,7 +76,7 @@ async function existingTimestampKeys(
   );
 
   return new Set(
-    result.rows.map(row => new Date(row[column]).getTime())
+    result.rows.map((row) => new Date(row[column]).getTime())
   );
 }
 
@@ -86,11 +86,12 @@ async function seed() {
   try {
     await client.query("BEGIN");
 
-    console.log("Creating demo accounts...");
+    console.log("Preparing demo accounts...");
+
+    // Hash once. Existing accounts are deliberately not modified.
+    const passwordHash = await bcrypt.hash(PASSWORD, 10);
 
     for (const user of demoUsers) {
-      const passwordHash = await bcrypt.hash(PASSWORD, 10);
-
       await client.query(
         `INSERT INTO users (name, email, password_hash)
          VALUES ($1, $2, $3)
@@ -104,7 +105,7 @@ async function seed() {
        FROM users
        WHERE email = ANY($1::text[])
        ORDER BY email`,
-      [demoUsers.map(user => user.email)]
+      [demoUsers.map((user) => user.email)]
     );
 
     if (usersResult.rows.length !== 4) {
@@ -131,12 +132,11 @@ async function seed() {
       for (let day = 0; day < 120; day++) {
         const date = dateString(day);
 
-        // 1. Four glucose readings daily.
         const slots = [
           { slot: "MORNING", time: "07:00", base: 90, spread: 35 },
           { slot: "AFTER_BREAKFAST", time: "10:00", base: 120, spread: 65 },
           { slot: "AFTER_LUNCH", time: "14:30", base: 115, spread: 70 },
-          { slot: "AFTER_DINNER", time: "21:00", base: 110, spread: 70 }
+          { slot: "AFTER_DINNER", time: "21:00", base: 110, spread: 70 },
         ];
 
         for (let slotIndex = 0; slotIndex < slots.length; slotIndex++) {
@@ -150,11 +150,10 @@ async function seed() {
             date,
             slot.time,
             slot.slot,
-            value
+            value,
           ]);
         }
 
-        // 2. Daily context.
         contextRows.push([
           user.id,
           date,
@@ -162,10 +161,9 @@ async function seed() {
           2 + ((day + userNo) % 4),
           1 + ((day * 2 + userNo) % 5),
           (day + userNo) % 17 === 0,
-          5 + ((day + userNo * 3) % 8)
+          5 + ((day + userNo * 3) % 8),
         ]);
 
-        // 3. Blood pressure every two days.
         if (day % 2 === 0) {
           const systolic = 112 + ((day * 3 + userNo * 7) % 38);
           const diastolic = 70 + ((day * 2 + userNo * 5) % 25);
@@ -177,15 +175,14 @@ async function seed() {
             62 + ((day + userNo * 3) % 35),
             indiaTimestamp(date, "07:30"),
             ["HOME", "CLINIC", "OTHER"][day % 3],
-            "Synthetic demonstration reading"
+            "Synthetic demonstration reading",
           ]);
         }
 
-        // 4. Three meals daily and one snack every three days.
         const meals = [
           ["BREAKFAST", "08:00", "Breakfast: oats, eggs and fruit", "MODERATE", 45],
           ["LUNCH", "13:00", "Lunch: rice, dal and vegetables", "HIGH", 65],
-          ["DINNER", "20:00", "Dinner: roti, vegetables and paneer", "MODERATE", 40]
+          ["DINNER", "20:00", "Dinner: roti, vegetables and paneer", "MODERATE", 40],
         ];
 
         if (day % 3 === 0) {
@@ -194,7 +191,7 @@ async function seed() {
             "17:00",
             "Snack: fruit and nuts",
             "LOW",
-            20
+            20,
           ]);
         }
 
@@ -205,23 +202,21 @@ async function seed() {
             indiaTimestamp(date, meal[1]),
             `DEMO: ${meal[2]}`,
             meal[3],
-            meal[4]
+            meal[4],
           ]);
         }
 
-        // 5. Activity every three days.
         if (day % 3 === 0) {
           activityRows.push([
             user.id,
             ["WALKING", "CYCLING", "YOGA", "RUNNING", "STRENGTH"][day % 5],
             indiaTimestamp(date, "06:30"),
             20 + ((day * 3 + userNo) % 41),
-            ["LIGHT", "MODERATE", "VIGOROUS"][day % 3]
+            ["LIGHT", "MODERATE", "VIGOROUS"][day % 3],
           ]);
         }
       }
 
-      // Glucose and context have database uniqueness constraints.
       await bulkInsert(
         client,
         "readings",
@@ -234,69 +229,95 @@ async function seed() {
         client,
         "daily_context",
         [
-          "user_id", "context_date", "sleep_hours",
-          "sleep_quality", "stress_level", "felt_unwell", "water_glasses"
+          "user_id",
+          "context_date",
+          "sleep_hours",
+          "sleep_quality",
+          "stress_level",
+          "felt_unwell",
+          "water_glasses",
         ],
         contextRows,
         true
       );
 
-      // Check existing timestamps before inserting optional records.
-      // This makes rerunning the script safe for the same demo dates.
       const existingBP = await existingTimestampKeys(
-        client, "blood_pressure_readings", "measured_at",
-        user.id, startTimestamp, endTimestamp
+        client,
+        "blood_pressure_readings",
+        "measured_at",
+        user.id,
+        startTimestamp,
+        endTimestamp
       );
 
-      const newBP = bpRows.filter(row =>
-        !existingBP.has(new Date(row[4]).getTime())
+      const newBP = bpRows.filter(
+        (row) => !existingBP.has(new Date(row[4]).getTime())
       );
 
       await bulkInsert(
         client,
         "blood_pressure_readings",
         [
-          "user_id", "systolic", "diastolic", "pulse_rate",
-          "measured_at", "measurement_setting", "notes"
+          "user_id",
+          "systolic",
+          "diastolic",
+          "pulse_rate",
+          "measured_at",
+          "measurement_setting",
+          "notes",
         ],
         newBP
       );
 
       const existingMeals = await existingTimestampKeys(
-        client, "meal_logs", "meal_time",
-        user.id, startTimestamp, endTimestamp
+        client,
+        "meal_logs",
+        "meal_time",
+        user.id,
+        startTimestamp,
+        endTimestamp
       );
 
-      const newMeals = mealRows.filter(row =>
-        !existingMeals.has(new Date(row[2]).getTime())
+      const newMeals = mealRows.filter(
+        (row) => !existingMeals.has(new Date(row[2]).getTime())
       );
 
       await bulkInsert(
         client,
         "meal_logs",
         [
-          "user_id", "meal_type", "meal_time",
-          "meal_description", "carbohydrate_level",
-          "estimated_carbs_grams"
+          "user_id",
+          "meal_type",
+          "meal_time",
+          "meal_description",
+          "carbohydrate_level",
+          "estimated_carbs_grams",
         ],
         newMeals
       );
 
       const existingActivities = await existingTimestampKeys(
-        client, "activity_logs", "started_at",
-        user.id, startTimestamp, endTimestamp
+        client,
+        "activity_logs",
+        "started_at",
+        user.id,
+        startTimestamp,
+        endTimestamp
       );
 
-      const newActivities = activityRows.filter(row =>
-        !existingActivities.has(new Date(row[2]).getTime())
+      const newActivities = activityRows.filter(
+        (row) => !existingActivities.has(new Date(row[2]).getTime())
       );
 
       await bulkInsert(
         client,
         "activity_logs",
         [
-          "user_id", "activity_type", "started_at",
-          "duration_minutes", "intensity"
+          "user_id",
+          "activity_type",
+          "started_at",
+          "duration_minutes",
+          "intensity",
         ],
         newActivities
       );
@@ -304,33 +325,34 @@ async function seed() {
       console.log(`Completed ${user.email}`);
     }
 
-    // Verification summary.
-    const verification = await client.query(`
-      SELECT
-        u.name,
-        u.email,
-        (SELECT COUNT(*) FROM readings r
-         WHERE r.user_id = u.id) AS glucose_readings,
-        (SELECT COUNT(*) FROM blood_pressure_readings bp
-         WHERE bp.user_id = u.id) AS bp_readings,
-        (SELECT COUNT(*) FROM daily_context dc
-         WHERE dc.user_id = u.id) AS context_records,
-        (SELECT COUNT(*) FROM meal_logs m
-         WHERE m.user_id = u.id) AS meal_records,
-        (SELECT COUNT(*) FROM activity_logs a
-         WHERE a.user_id = u.id) AS activity_records
-      FROM users u
-      WHERE u.email = ANY($1::text[])
-      ORDER BY u.email
-    `, [demoUsers.map(user => user.email)]);
+    const verification = await client.query(
+      `SELECT
+         u.name,
+         u.email,
+         (SELECT COUNT(*) FROM readings r
+          WHERE r.user_id = u.id) AS glucose_readings,
+         (SELECT COUNT(*) FROM blood_pressure_readings bp
+          WHERE bp.user_id = u.id) AS bp_readings,
+         (SELECT COUNT(*) FROM daily_context dc
+          WHERE dc.user_id = u.id) AS context_records,
+         (SELECT COUNT(*) FROM meal_logs m
+          WHERE m.user_id = u.id) AS meal_records,
+         (SELECT COUNT(*) FROM activity_logs a
+          WHERE a.user_id = u.id) AS activity_records
+       FROM users u
+       WHERE u.email = ANY($1::text[])
+       ORDER BY u.email`,
+      [demoUsers.map((user) => user.email)]
+    );
 
     await client.query("COMMIT");
 
     console.log("\nDEMO DATA CREATED SUCCESSFULLY\n");
     console.table(verification.rows);
 
-    console.log("\nLogin password for all four accounts:", PASSWORD);
-    console.log("Original accounts were not modified.");
+    console.log("\nDemo password for newly created accounts:", PASSWORD);
+    console.log("Existing accounts and their passwords were not modified.");
+    console.log("All generated health records are synthetic.");
   } catch (error) {
     await client.query("ROLLBACK");
     console.error("\nSEEDING FAILED. All changes were rolled back.");

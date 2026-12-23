@@ -1,3 +1,4 @@
+
 const { Pool } = require("pg");
 
 const pool = process.env.DATABASE_URL
@@ -18,7 +19,7 @@ const pool = process.env.DATABASE_URL
     });
 
 pool.on("error", (err) => {
-  console.error("Database pool error:", err);
+  console.error("Database pool error:", err.message);
 });
 
 module.exports = pool;

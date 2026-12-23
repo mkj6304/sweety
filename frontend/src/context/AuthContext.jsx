@@ -1,4 +1,4 @@
-
+//common auth context file
 import {
   createContext,
   useCallback,
